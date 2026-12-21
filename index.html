@@ -31,6 +31,7 @@ textarea{width:100%;font-family:inherit;font-size:17px;line-height:1.5;border:1p
 #inicio main{padding-top:24px;padding-bottom:40px}
 .guion{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:center;padding:16px 0;border-bottom:1px solid var(--line)}
 .guion small{display:block;color:var(--soft);font-size:15px}
+#llego{background:#f3f3f0;border-left:4px solid var(--rec);padding:10px 14px;font-weight:600}
 .liga{border:0;padding:10px 0;color:var(--soft);text-decoration:underline;font-weight:500}
 
 #camara{position:fixed;inset:0;background:#000;color:#fff;overflow:hidden}
@@ -74,6 +75,8 @@ textarea{width:100%;font-family:inherit;font-size:17px;line-height:1.5;border:1p
 <section id="inicio">
   <header><div class="ancho pila"><h1>¿Qué grabamos?</h1><p>Lee el guion en pantalla mientras grabas. La cámara se detiene sola al final de cada toma y te da tiempo de cambiar de ángulo.</p></div></header>
   <main class="ancho pila">
+    <button class="fuerte" id="traer">Traer guiones del Estudio</button>
+    <p id="llego" role="status" hidden></p>
     <div id="lista"></div>
     <details id="nuevo"><summary class="boton">Escribir o pegar un guion</summary>
       <div class="pila" style="padding-top:14px"><textarea id="pegado" rows="7" placeholder="Deja un renglón vacío entre una toma y otra"></textarea><button class="fuerte" id="usar">Usar este guion</button></div></details>
@@ -124,24 +127,38 @@ const susTomas = async id => (await bd("readonly", s => s.getAll())).filter(t =>
 
 /* ---------- Guiones: llegan en la liga del Estudio (#g=...) o pegados a mano ---------- */
 const abre64 = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0)));
-function recibir() {
-  const m = location.hash.match(/^#g=([\w-]+)/); if (!m) return null;
-  try { const d = JSON.parse(abre64(m[1])); history.replaceState(null, "", location.pathname);
-    const x = { id: String(d.id).slice(0, 60), titulo: String(d.t || "Guion").slice(0, 120), bloques: (d.b || []).slice(0, 40).map(b => ({ k: b.k ? String(b.k).slice(0, 40) : "", v: String(b.v || "").slice(0, 3000) })) };
+function cargar(codigo) {
+  try { const d = JSON.parse(abre64(codigo));
     if (/^https:\/\/claude\.ai\/artifact\/[\w-]+$/.test(d.e || "")) poner("estudio", d.e);
-    guiones = [x, ...guiones.filter(y => y.id !== x.id)].slice(0, 30); poner("guiones", guiones); return x;
+    const lista = (d.v || [d]).slice(0, 40).map(x => ({ id: String(x.id).slice(0, 60), titulo: String(x.t || "Guion").slice(0, 120),
+      bloques: (x.b || []).slice(0, 40).map(b => ({ k: b.k ? String(b.k).slice(0, 40) : "", v: String(b.v || "").slice(0, 3000) })) })).filter(x => x.bloques.length);
+    if (!lista.length) return null;
+    const ids = new Set(lista.map(x => x.id));
+    guiones = [...lista, ...guiones.filter(y => !ids.has(y.id))].slice(0, 40); poner("guiones", guiones); return lista;
   } catch { return null; }
 }
+function recibir() {
+  const m = location.hash.match(/^#g=([\w-]+)/); if (!m) return null;
+  history.replaceState(null, "", location.pathname); return cargar(m[1]);
+}
+const llego = (l, t) => { const p = $("#llego"); p.hidden = !t; p.textContent = t || ""; };
+$("#traer").onclick = async () => {
+  let t = ""; try { t = await navigator.clipboard.readText(); } catch {}
+  const m = t.match(/#g=([\w-]+)/), l = m && cargar(m[1]);
+  if (l) { pintarInicio(); llego(l, "Listo: " + l.length + (l.length === 1 ? " guion." : " guiones.")); }
+  else llego(null, "No encontré guiones copiados. En el Estudio toca “Copiar guiones para la cámara” y vuelve aquí. Si el celular pregunta, permite pegar.");
+};
 const esNota = b => /tomas extra|para empezar|si aún no/i.test(b.k || "");
 async function pintarInicio() {
   const l = $("#lista"); l.replaceChildren();
-  if (!guiones.length) l.append(el("p", { textContent: "Todavía no hay guiones. Ábrelos desde el Estudio con “Grabar con teleprompter”, o pega uno aquí." }));
+  if (!guiones.length) l.append(el("p", { textContent: "Todavía no hay guiones. En el Estudio toca “Copiar guiones para la cámara” y luego, aquí, “Traer guiones del Estudio”." }));
   for (const x of guiones) { const t = (await susTomas(x.id)).length;
     l.append(el("div", { className: "guion" }, el("div", {}, el("h2", { textContent: x.titulo }), el("small", { textContent: x.bloques.filter(b => !esNota(b)).length + " tomas con guion" + (t ? " · " + t + " grabadas" : "") }),
       el("button", { className: "liga", textContent: "Quitar de la lista", onclick: async () => { if (t) { abrirTomas(x); return; } guiones = guiones.filter(y => y !== x); poner("guiones", guiones); pintarInicio(); } })),
       el("button", { className: "fuerte", textContent: "Grabar", onclick: () => abrirCamara(x) }))); }
 }
 $("#usar").onclick = () => { const t = $("#pegado").value.trim(); if (!t) return $("#pegado").focus();
+  const m = t.match(/#g=([\w-]+)/); if (m) { const l = cargar(m[1]); $("#pegado").value = ""; $("#nuevo").open = false; pintarInicio(); return llego(l, l ? "Listo: " + l.length + " guiones." : "Ese texto no trae guiones del Estudio."); }
   const x = { id: "m" + Date.now(), titulo: t.split(/\s+/).slice(0, 5).join(" "), bloques: t.split(/\n\s*\n/).map(v => ({ k: "", v: v.trim() })) };
   guiones.unshift(x); poner("guiones", guiones); $("#pegado").value = ""; $("#nuevo").open = false; abrirCamara(x); };
 
@@ -261,7 +278,7 @@ addEventListener("popstate", () => { apagar(); pantalla("inicio"); pintarInicio(
 addEventListener("beforeinstallprompt", e => { e.preventDefault(); const b = $("#instalar"); b.hidden = false; b.onclick = () => { e.prompt(); b.hidden = true; }; });
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 navigator.storage?.persist?.();
-function entrar() { const x = recibir(); pintarInicio(); if (x) scrollTo(0, 0); }
+function entrar() { const x = recibir(); pintarInicio(); if (x) { scrollTo(0, 0); llego(x, "Listo: " + x.length + (x.length === 1 ? " guion." : " guiones.")); } }
 addEventListener("hashchange", entrar); entrar();
 </script>
 </body>
